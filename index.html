@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Две точки — звонок, чат и демка для двоих</title>
+<style>
+:root{--ink:#0e1217;--panel:#161d26;--line:#232d3a;--text:#e9edf2;--dim:#8b98a9;--accent:#7aa2ff;--ok:#3ddc97;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--ink);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 16px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.on{background:var(--accent);color:#0b1020;border-color:var(--accent)}
+button.danger{border-color:var(--bad);color:var(--bad)}
+input,textarea{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;width:100%}
+textarea{height:90px;resize:none;font:12px/1.4 ui-monospace,Consolas,monospace}
+#lobby{min-height:100%;display:grid;place-items:center;padding:24px}
+.card{width:min(440px,100%)}
+h1{font-size:2rem;margin:0 0 8px;letter-spacing:-.02em}
+p.sub{color:var(--dim);margin:0 0 24px}
+.row{display:flex;gap:8px}
+.row button{flex:1}
+#err{color:var(--bad);min-height:1.5em;margin-top:12px}
+#room{display:none;height:100%;grid-template-columns:1fr 320px;grid-template-rows:auto 1fr auto}
+header{grid-column:1/-1;display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.ok{background:var(--ok)}
+#status{flex:1}
+#stage{position:relative;display:grid;place-items:center;background:#080b0f;min-height:0;overflow:auto}
+#remote{width:100%;height:100%;object-fit:contain;display:none;cursor:pointer}
+#idle{color:var(--dim);text-align:center;padding:24px;display:none}
+#idle b{display:block;color:var(--text);font-size:1.25rem;margin-bottom:4px}
+#connect{width:min(520px,100%);padding:24px;display:flex;flex-direction:column;gap:12px}
+#connect label{font-weight:600}
+#connect .hint{color:var(--dim);font-size:.9rem;margin:0}
+.blk{display:none;flex-direction:column;gap:8px}
+aside{display:flex;flex-direction:column;border-left:1px solid var(--line);min-height:0}
+#log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:85%;padding:8px 12px;border-radius:12px;background:var(--panel);overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:#25356b}
+#send{padding:12px;border-top:1px solid var(--line)}
+footer{grid-column:1/-1;display:flex;justify-content:center;gap:8px;padding:12px;border-top:1px solid var(--line);flex-wrap:wrap}
+@media(max-width:800px){#room{grid-template-columns:1fr;grid-template-rows:auto 50% 1fr auto}aside{border-left:0;border-top:1px solid var(--line)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main id="lobby">
+  <div class="card">
+    <h1>Две точки</h1>
+    <p class="sub">Звонок, чат и демка экрана для двоих. Один из вас создаёт комнату, второй присоединяется.</p>
+    <div class="row">
+      <button id="bHost" class="on">Создать комнату</button>
+      <button id="bGuest">Присоединиться</button>
+    </div>
+    <div id="err" role="alert"></div>
+  </div>
+</main>
+
+<div id="room">
+  <header><span class="dot" id="dot"></span><span id="status">Готовим соединение…</span></header>
+  <section id="stage">
+    <div id="connect">
+      <div class="blk" id="inBlk">
+        <label id="inLbl"></label>
+        <textarea id="inTxt" spellcheck="false"></textarea>
+        <button id="inBtn" class="on"></button>
+      </div>
+      <div class="blk" id="outBlk">
+        <label id="outLbl"></label>
+        <textarea id="outTxt" readonly spellcheck="false"></textarea>
+        <button id="outBtn">Скопировать</button>
+      </div>
+      <p class="hint" id="hint"></p>
+    </div>
+    <video id="remote" autoplay playsinline></video>
+    <div id="idle"><b>Демки пока нет</b>Когда друг включит показ экрана, он появится здесь. Клик по видео — на весь экран.</div>
+  </section>
+  <aside>
+    <div id="log"></div>
+    <div id="send"><input id="msg" placeholder="Сообщение" autocomplete="off" aria-label="Сообщение"></div>
+  </aside>
+  <footer>
+    <button id="mute">Выключить микрофон</button>
+    <button id="share">Показать экран</button>
+    <button id="leave" class="danger">Выйти</button>
+  </footer>
+</div>
+<audio id="voice" autoplay></audio>
+
+<script>
+// Если прямое соединение не устанавливается, добавьте сюда TURN-сервер:
+// {urls:'turn:ВАШ_СЕРВЕР:3478', username:'логин', credential:'пароль'}
+const ICE=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}];
+const $=id=>document.getElementById(id);
+let pc,dc,voiceStream,screenStream,screenSenders=[],polite=false,voiceId=null,making=false;
+
+const enc=d=>btoa(JSON.stringify(d));
+const dec=s=>JSON.parse(atob(s.replace(/\s+/g,'')));
+function setErr(t){$('err').textContent=t}
+function status(t,ok){$('status').textContent=t;$('dot').className='dot'+(ok?' ok':'')}
+function addMsg(t,me){const d=document.createElement('div');d.className='m'+(me?' me':'');d.textContent=t;$('log').appendChild(d);$('log').scrollTop=1e9}
+function send(o){if(dc&&dc.readyState==='open')dc.send(JSON.stringify(o))}
+function gathered(){
+  return new Promise(r=>{
+    if(pc.iceGatheringState==='complete')return r();
+    const t=setTimeout(r,4000);
+    pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);r()}};
+  });
+}
+
+$('bHost').onclick=()=>begin(true);
+$('bGuest').onclick=()=>begin(false);
+
+async function begin(isHost){
+  polite=!isHost;
+  try{
+    voiceStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){return setErr('Нет доступа к микрофону. Разрешите его в браузере и попробуйте снова.')}
+  $('lobby').style.display='none';$('room').style.display='grid';
+  pc=new RTCPeerConnection({iceServers:ICE});
+  pc.ontrack=e=>{
+    const s=e.streams[0];if(!s)return;
+    if(voiceId===null&&e.track.kind==='audio'){voiceId=s.id;$('voice').srcObject=s;return}
+    if(s.id===voiceId)return;
+    $('remote').srcObject=s;$('remote').style.display='block';$('idle').style.display='none';
+  };
+  pc.onconnectionstatechange=()=>{
+    if(pc.connectionState==='connected'){status('Друг на связи',true);$('connect').style.display='none';$('idle').style.display='block'}
+    if(pc.connectionState==='failed')status('Не удалось соединиться напрямую. Возможно, нужен TURN-сервер.');
+    if(pc.connectionState==='disconnected'||pc.connectionState==='closed')status('Друг вышел');
+  };
+  pc.onnegotiationneeded=async()=>{
+    if(!dc||dc.readyState!=='open')return;
+    try{making=true;await pc.setLocalDescription();send({t:'sdp',d:pc.localDescription})}catch(e){}finally{making=false}
+  };
+  if(isHost){
+    voiceStream.getTracks().forEach(t=>pc.addTrack(t,voiceStream));
+    dc=pc.createDataChannel('main');bindDc();
+    await pc.setLocalDescription(await pc.createOffer());
+    status('Собираем код…');await gathered();
+    showOut('1. Скопируй этот код и отправь другу в Telegram',enc(pc.localDescription));
+    showIn('2. Когда друг пришлёт ответный код, вставь его сюда','Соединить',async v=>{await pc.setRemoteDescription(dec(v));status('Соединяемся…')});
+    status('Ждём друга…');
+  }else{
+    pc.ondatachannel=e=>{dc=e.channel;bindDc()};
+    showIn('1. Вставь код, который прислал друг','Принять',async v=>{
+      await pc.setRemoteDescription(dec(v));
+      voiceStream.getTracks().forEach(t=>pc.addTrack(t,voiceStream));
+      await pc.setLocalDescription(await pc.createAnswer());
+      status('Собираем ответ…');await gathered();
+      showOut('2. Скопируй этот ответ и отправь другу обратно',enc(pc.localDescription));
+      $('inBlk').style.display='none';status('Ждём, пока друг вставит ответ…');
+    });
+    status('Вставьте код от друга');
+  }
+}
+function showOut(label,val){
+  $('outLbl').textContent=label;$('outTxt').value=val;$('outBlk').style.display='flex';
+  $('outBtn').onclick=()=>{$('outTxt').select();navigator.clipboard.writeText(val).then(()=>{$('outBtn').textContent='Скопировано'},()=>document.execCommand('copy'))};
+}
+function showIn(label,btn,fn){
+  $('inLbl').textContent=label;$('inBtn').textContent=btn;$('inBlk').style.display='flex';$('hint').textContent='';
+  $('inBtn').onclick=async()=>{
+    if(!$('inTxt').value.trim())return;
+    try{await fn($('inTxt').value)}catch(e){$('hint').textContent='Код не подошёл. Скопируйте его целиком и вставьте ещё раз.'}
+  };
+}
+
+function bindDc(){
+  dc.onopen=()=>{status('Друг на связи',true);$('connect').style.display='none';$('idle').style.display='block'};
+  dc.onclose=()=>{status('Друг вышел');hideScreen()};
+  dc.onmessage=async e=>{
+    const m=JSON.parse(e.data);
+    if(m.t==='chat')addMsg(m.v,false);
+    if(m.t==='off')hideScreen();
+    if(m.t==='sdp'){
+      const d=m.d,collision=d.type==='offer'&&(making||pc.signalingState!=='stable');
+      if(!polite&&collision)return;
+      await pc.setRemoteDescription(d);
+      if(d.type==='offer'){await pc.setLocalDescription();send({t:'sdp',d:pc.localDescription})}
+    }
+  };
+}
+function hideScreen(){$('remote').srcObject=null;$('remote').style.display='none';$('idle').style.display='block'}
+
+$('msg').onkeydown=e=>{
+  const v=$('msg').value.trim();
+  if(e.key!=='Enter'||!v)return;
+  if(!dc||dc.readyState!=='open')return addMsg('Друг ещё не подключился.',false);
+  send({t:'chat',v});addMsg(v,true);$('msg').value='';
+};
+
+$('mute').onclick=()=>{
+  const t=voiceStream.getAudioTracks()[0];t.enabled=!t.enabled;
+  $('mute').textContent=t.enabled?'Выключить микрофон':'Включить микрофон';
+  $('mute').classList.toggle('on',!t.enabled);
+};
+
+$('share').onclick=async()=>{
+  if(screenStream)return stopScreen();
+  if(!dc||dc.readyState!=='open')return addMsg('Сначала дождитесь друга.',false);
+  try{
+    screenStream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60},width:{ideal:1920},height:{ideal:1080}},audio:true});
+  }catch(e){return}
+  const v=screenStream.getVideoTracks()[0];
+  v.contentHint='motion';v.onended=stopScreen;
+  screenStream.getTracks().forEach(t=>screenSenders.push(pc.addTrack(t,screenStream)));
+  setTimeout(tune,1500);
+  $('share').textContent='Остановить показ';$('share').classList.add('on');
+};
+function tune(){
+  screenSenders.forEach(s=>{
+    if(!s.track||s.track.kind!=='video')return;
+    const p=s.getParameters();
+    if(!p.encodings||!p.encodings.length)p.encodings=[{}];
+    p.encodings[0].maxBitrate=8000000;
+    p.degradationPreference='maintain-framerate';
+    s.setParameters(p).catch(()=>{});
+  });
+}
+function stopScreen(){
+  if(!screenStream)return;
+  screenStream.getTracks().forEach(t=>t.stop());
+  screenSenders.forEach(s=>{try{pc.removeTrack(s)}catch(e){}});
+  screenSenders=[];screenStream=null;send({t:'off'});
+  $('share').textContent='Показать экран';$('share').classList.remove('on');
+}
+
+$('remote').onclick=()=>{$('remote').requestFullscreen&&$('remote').requestFullscreen()};
+$('leave').onclick=()=>{stopScreen();if(pc)pc.close();if(voiceStream)voiceStream.getTracks().forEach(t=>t.stop());location.reload()};
+</script>
+</body>
+</html>
